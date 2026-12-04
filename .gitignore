@@ -135,3 +135,6 @@ firmware/simms_node/src/secrets.h
 
 # Person-detection model for the Pi camera node (onnxruntime, no PyTorch)
 !backend/models/weights/yolo11n.onnx
+
+# Runtime-data backups written by backend/scripts/seed_history.py
+backend/backups/
