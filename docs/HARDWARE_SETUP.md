@@ -125,13 +125,13 @@ All modules use **3V3 and GND** from the ESP32. Share them on a breadboard rail.
 | | OUT / DATA | **D15** (GPIO15) |
 | LDR (3-pin, digital) | VCC | 3V3 |
 | | GND | GND |
-| | **DO** | **D34** (GPIO34) |
+| | **DO** | **D18** (GPIO18) |
 | PZEM-004T (TTL side only) | 5V | 3V3 (5V/VIN plus a 1k/2k divider on TX if it won't answer on 3V3) |
 | | GND | GND |
 | | TX | **RX2 / GPIO16** |
 | | RX | **TX2 / GPIO17** |
 
-- **LDR threshold:** turn the blue knob until the module's LED just flips under room light. The dashboard then shows 0 % (dark) or 100 % (bright).
+- **LDR threshold:** turn the blue knob until the module's LED just flips under room light. The dashboard then shows 0 % (dark) or 100 % (bright). D18 has no ADC, so only DO works there (not AO). If bright and dark come out the wrong way round, set `LDR_BRIGHT_LEVEL` to `HIGH` in `src/config.h`.
 - **PZEM:** don't touch the screw terminals (AC voltage and CT coil) without a qualified supervisor. The meter only answers once its AC side is powered.
 
 ### 2.5 ESP32 troubleshooting
