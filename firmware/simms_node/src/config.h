@@ -176,7 +176,17 @@
 // ---------------------------------------------------------
 
 #define PIN_DHT 15              // DHT22 (sim) / DHT11 (hw) data
+#if SIMULATION
 #define PIN_LDR 36              // LDR module AO (VP)
+#else
+// LDR module DO on D18. GPIO18 has no ADC, so the hardware reads the
+// module's digital output: bright or dark, set by the module's knob.
+#define PIN_LDR 18
+// Level DO takes in bright light (common LM393 modules pull DO LOW
+// when the light is above the knob's threshold). Flip to HIGH if the
+// dashboard shows bright and dark the wrong way round.
+#define LDR_BRIGHT_LEVEL LOW
+#endif
 
 // Simulation inputs
 #define PIN_POT_VOLTAGE 34      // supply voltage knob

@@ -326,11 +326,19 @@ Electrical readElectrical() {
 
 #endif
 
-// 0-100 %, brighter = higher. The LDR module's AO voltage falls
-// as light increases.
+// 0-100 %, brighter = higher.
+#if SIMULATION
+// The LDR module's AO voltage falls as light increases.
 int readLightLevel() {
   return (int)roundf((1.0f - adcFraction(PIN_LDR)) * 100.0f);
 }
+#else
+// Hardware: the module's DO is read as a digital pin, so the level is
+// 100 (bright) or 0 (dark).
+int readLightLevel() {
+  return digitalRead(PIN_LDR) == LDR_BRIGHT_LEVEL ? 100 : 0;
+}
+#endif
 
 
 // ---------------------------------------------------------
@@ -808,11 +816,17 @@ void setup() {
   pinMode(PIN_FANS_RELAY, OUTPUT);
   pinMode(PIN_MQTT_LED, OUTPUT);
 
+#if SIMULATION
   pinMode(PIN_BTN_FAN_FAULT, INPUT_PULLUP);
   pinMode(PIN_BTN_TUBE_FAULT, INPUT_PULLUP);
   pinMode(PIN_FANS_OVERLOAD, INPUT_PULLUP);
   pinMode(PIN_PERSON_AT_BOARD, INPUT_PULLUP);
   pinMode(PIN_CAMERA_OFFLINE, INPUT_PULLUP);
+#else
+  // The simulator's buttons and switches are not fitted on hardware;
+  // GPIO18 is the LDR module's DO instead.
+  pinMode(PIN_LDR, INPUT);
+#endif
 
   analogReadResolution(12);
 

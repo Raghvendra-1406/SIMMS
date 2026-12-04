@@ -27,8 +27,10 @@ from api.notifications import router as notification_router
 from api.live import router as live_router
 from api.stats import router as stats_router
 from api.push import router as push_router
+from api.demo import router as demo_router
 from services.scheduler import start_scheduler
-from config.settings import CORS_ORIGINS, CORS_ORIGIN_REGEX
+from config.settings import CORS_ORIGINS, CORS_ORIGIN_REGEX, STANDBY_FEED
+from services.standby_feed import start_standby_feeds
 
 
 @asynccontextmanager
@@ -40,6 +42,10 @@ async def lifespan(app):
     ).start()
 
     scheduler_stop = start_scheduler()
+
+    # Keep rooms' data flowing when their hardware is silent.
+    if STANDBY_FEED:
+        start_standby_feeds()
 
     print("SIMMS backend started.")
 
@@ -83,6 +89,7 @@ app.include_router(notification_router)
 app.include_router(live_router)
 app.include_router(stats_router)
 app.include_router(push_router)
+app.include_router(demo_router)
 
 @app.get("/")
 def root():
