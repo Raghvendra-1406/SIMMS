@@ -158,7 +158,7 @@ function unitTileState(unit) {
   return "UNKNOWN";
 }
 
-function UnitGrid({ units, icon, workingWord, ageOf }) {
+function UnitGrid({ units, icon, workingWord, ageOf, unavailable = false }) {
   if (!units.length) {
     return <p className="text-xs text-slate-500">No units registered for this room.</p>;
   }
@@ -166,7 +166,7 @@ function UnitGrid({ units, icon, workingWord, ageOf }) {
   return (
     <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
       {units.map((unit) => {
-        const tileState = unitTileState(unit);
+        const tileState = unavailable ? "UNKNOWN" : unitTileState(unit);
         const style = UNIT_STATE_STYLES[tileState];
         const spinning = icon === "fan" && tileState === "WORKING";
 
@@ -219,6 +219,58 @@ function CircuitRow({ name, circuit, showUnits }) {
   );
 }
 
+// Plain statements about hardware that is not reporting, so nobody mistakes
+// a blank or old value for a live reading.
+function hardwareNotices({ sensorNode, sensorLive, cameraNode, cameraLive, meterLive, ageOf }) {
+  const notices = [];
+  const lastHeard = (node) => (node?.last_seen ? ` Last heard ${formatAge(ageOf(node.last_seen))}.` : "");
+
+  if (!sensorNode) {
+    notices.push({
+      key: "sensor",
+      title: "ESP32 sensor node not connected",
+      text: "No temperature, humidity, light-level or energy-meter readings are coming in. They appear here as soon as the node reports.",
+    });
+  } else if (!sensorLive) {
+    notices.push({
+      key: "sensor",
+      title: "ESP32 sensor node offline",
+      text: `Temperature, humidity, light-level and energy-meter readings are unavailable until it reconnects.${lastHeard(sensorNode)}`,
+    });
+  } else if (!meterLive) {
+    notices.push({
+      key: "meter",
+      title: "Energy meter (PZEM-004T) not connected",
+      text: "The ESP32 is online, but its energy meter is not reporting. Supply voltage, current and power are unavailable, so fan and tube-light power cannot be checked against the camera.",
+    });
+  }
+
+  if (!cameraNode) {
+    notices.push({
+      key: "camera",
+      title: "Raspberry Pi camera not connected",
+      text: "Occupancy, board status, fan rotation and tube-light status come from the camera and are unavailable until it reports in.",
+    });
+  } else if (!cameraLive) {
+    notices.push({
+      key: "camera",
+      title: "Raspberry Pi camera offline",
+      text: `Occupancy, board status, fan rotation and tube-light status are unavailable until it reconnects.${lastHeard(cameraNode)}`,
+    });
+  }
+
+  return notices;
+}
+
+function Unavailable({ children }) {
+  return (
+    <p className="flex items-center gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-2 text-xs text-slate-500">
+      <Icon name="wifiOff" className="h-4 w-4 shrink-0" />
+      {children}
+    </p>
+  );
+}
+
 function RoomCard({ room, ageOf, canControl, pendingCommands, onCommand }) {
   const electrical = room.sensors?.ELECTRICAL;
   const environment = room.sensors?.ENVIRONMENT;
@@ -226,8 +278,22 @@ function RoomCard({ room, ageOf, canControl, pendingCommands, onCommand }) {
   const board = room.vision?.BOARD;
 
   const sensorNode = room.nodes.find((node) => node.kind === "SENSOR_NODE") || null;
+  const cameraNode = room.nodes.find((node) => node.kind === "CAMERA") || null;
   const relays = sensorNode?.details?.relays || null;
   const nodeOnline = sensorNode?.state === "ONLINE";
+  const cameraLive = cameraNode?.state === "ONLINE";
+
+  // A value is shown only while its device is online and the reading is
+  // fresh; otherwise the panel says what is missing instead.
+  const isFresh = (observedAt) => {
+    const age = observedAt ? ageOf(observedAt) : null;
+    return age !== null && age !== undefined && age <= STALE_AFTER_SECONDS;
+  };
+  const meterLive = nodeOnline && electrical?.data?.voltage !== null && electrical?.data?.voltage !== undefined && isFresh(electrical?.observed_at);
+  const envLive = nodeOnline && isFresh(environment?.observed_at);
+  const occupancyLive = cameraLive && isFresh(occupancy?.observed_at);
+  const boardLive = cameraLive && isFresh(board?.observed_at);
+  const notices = hardwareNotices({ sensorNode, sensorLive: nodeOnline, cameraNode, cameraLive, meterLive, ageOf });
 
   const circuits = room.circuits || {};
   const checks = room.unit_checks || {};
@@ -286,7 +352,7 @@ function RoomCard({ room, ageOf, canControl, pendingCommands, onCommand }) {
         {room.nodes.length === 0 ? (
           <p className="flex items-center gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-2 text-xs text-slate-500">
             <Icon name="wifiOff" className="h-4 w-4" />
-            No node has reported yet. Start the ESP32 simulation or the fake node.
+            No device has reported yet. Connect the ESP32 sensor node and the Raspberry Pi camera.
           </p>
         ) : (
           room.nodes.map((node) => (
@@ -309,26 +375,44 @@ function RoomCard({ room, ageOf, canControl, pendingCommands, onCommand }) {
         )}
       </div>
 
+      {notices.length > 0 && (
+        <div className="space-y-2">
+          {notices.map((notice) => (
+            <Alert key={notice.key} tone="warning" title={notice.title}>
+              {notice.text}
+            </Alert>
+          ))}
+        </div>
+      )}
+
       {/* Circuits */}
-      <Panel icon="zap" title="Circuits" age={ageOf(electrical?.observed_at)}>
-        <div className="mb-3 flex flex-wrap items-center gap-x-6 gap-y-1">
-          <Metric label="Supply voltage" value={formatNumber(electrical?.data?.voltage)} unit="V" emphasis />
-          <Metric label="Room total" value={formatNumber(circuits.MAIN?.power, 0)} unit="W" emphasis />
-        </div>
-        <div className="grid gap-2 md:grid-cols-3">
-          <CircuitRow name="Main supply" circuit={circuits.MAIN} />
-          <CircuitRow name="Lights circuit" circuit={circuits.LIGHTS} showUnits />
-          <CircuitRow name="Fans circuit" circuit={circuits.FANS} showUnits />
-        </div>
+      <Panel icon="zap" title="Circuits" age={meterLive ? ageOf(electrical?.observed_at) : false}>
+        {meterLive ? (
+          <>
+            <div className="mb-3 flex flex-wrap items-center gap-x-6 gap-y-1">
+              <Metric label="Supply voltage" value={formatNumber(electrical?.data?.voltage)} unit="V" emphasis />
+              <Metric label="Room total" value={formatNumber(circuits.MAIN?.power, 0)} unit="W" emphasis />
+            </div>
+            <div className="grid gap-2 md:grid-cols-3">
+              <CircuitRow name="Main supply" circuit={circuits.MAIN} />
+              <CircuitRow name="Lights circuit" circuit={circuits.LIGHTS} showUnits />
+              <CircuitRow name="Fans circuit" circuit={circuits.FANS} showUnits />
+            </div>
+          </>
+        ) : (
+          <Unavailable>
+            {nodeOnline ? "Energy meter not connected: no voltage, current or power readings." : "No energy-meter readings while the ESP32 is offline."}
+          </Unavailable>
+        )}
       </Panel>
 
       {/* Units */}
       <div className="grid gap-3 xl:grid-cols-2">
         <Panel icon="fan" title="Fans" age={false}>
-          <p className={`mb-3 text-[12.5px] ${checks.fans?.status === "FAULT" ? "font-semibold text-red-700" : "text-slate-600"}`}>
-            {checks.fans?.summary || "No data yet"}
+          <p className={`mb-3 text-[12.5px] ${cameraLive && checks.fans?.status === "FAULT" ? "font-semibold text-red-700" : "text-slate-600"}`}>
+            {cameraLive ? checks.fans?.summary || "No data yet" : "Camera not connected: fan rotation unavailable."}
           </p>
-          <UnitGrid units={room.fans} icon="fan" workingWord="Rotating" ageOf={ageOf} />
+          <UnitGrid units={room.fans} icon="fan" workingWord="Rotating" ageOf={ageOf} unavailable={!cameraLive} />
           <div className="mt-3 flex items-center justify-between gap-2">
             <p className="text-[11.5px] text-slate-500">Circuit relay: {relays ? (relays.fans ? "on" : "off") : "unknown"}</p>
             {relayControl("FANS", "fans", relays?.fans)}
@@ -336,10 +420,10 @@ function RoomCard({ room, ageOf, canControl, pendingCommands, onCommand }) {
         </Panel>
 
         <Panel icon="lightbulb" title="Tube lights" age={false}>
-          <p className={`mb-3 text-[12.5px] ${checks.lights?.status === "FAULT" ? "font-semibold text-red-700" : "text-slate-600"}`}>
-            {checks.lights?.summary || "No data yet"}
+          <p className={`mb-3 text-[12.5px] ${cameraLive && checks.lights?.status === "FAULT" ? "font-semibold text-red-700" : "text-slate-600"}`}>
+            {cameraLive ? checks.lights?.summary || "No data yet" : "Camera not connected: tube-light status unavailable."}
           </p>
-          <UnitGrid units={room.lights || []} icon="lightbulb" workingWord="Lit" ageOf={ageOf} />
+          <UnitGrid units={room.lights || []} icon="lightbulb" workingWord="Lit" ageOf={ageOf} unavailable={!cameraLive} />
           <div className="mt-3 flex items-center justify-between gap-2">
             <p className="text-[11.5px] text-slate-500">Circuit relay: {relays ? (relays.lights ? "on" : "off") : "unknown"}</p>
             {relayControl("LIGHTS", "lights", relays?.lights)}
@@ -349,15 +433,23 @@ function RoomCard({ room, ageOf, canControl, pendingCommands, onCommand }) {
 
       {/* Room readings */}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        <Panel icon="thermometer" title="Environment" age={ageOf(environment?.observed_at)}>
-          <dl className="grid grid-cols-3 gap-3">
-            <Metric label="Temperature" value={formatNumber(env.temperature)} unit="°C" emphasis />
-            <Metric label="Humidity" value={formatNumber(env.humidity, 0)} unit="%" emphasis />
-            <Metric label="Light level" value={formatNumber(env.light_level, 0)} unit="%" emphasis />
-          </dl>
+        <Panel icon="thermometer" title="Environment" age={envLive ? ageOf(environment?.observed_at) : false}>
+          {envLive ? (
+            <dl className="grid grid-cols-3 gap-3">
+              <Metric label="Temperature" value={formatNumber(env.temperature)} unit="°C" emphasis />
+              <Metric label="Humidity" value={formatNumber(env.humidity, 0)} unit="%" emphasis />
+              <Metric label="Light level" value={formatNumber(env.light_level, 0)} unit="%" emphasis />
+            </dl>
+          ) : (
+            <Unavailable>{nodeOnline ? "Waiting for the DHT11 and LDR readings." : "ESP32 not connected: no temperature, humidity or light readings."}</Unavailable>
+          )}
         </Panel>
 
-        <Panel icon="users" title="Occupancy" age={ageOf(occupancy?.observed_at)}>
+        <Panel icon="users" title="Occupancy" age={occupancyLive ? ageOf(occupancy?.observed_at) : false}>
+          {!occupancyLive ? (
+            <Unavailable>Camera not connected: no people count.</Unavailable>
+          ) : (
+          <>
           <dl className="grid grid-cols-2 gap-3">
             <Metric label="People" value={occ.occupancy_count ?? "—"} emphasis />
             <Metric
@@ -377,9 +469,15 @@ function RoomCard({ room, ageOf, canControl, pendingCommands, onCommand }) {
               ))}
             </div>
           )}
+          </>
+          )}
         </Panel>
 
-        <Panel icon="clipboard" title="Board" age={ageOf(board?.observed_at)}>
+        <Panel icon="clipboard" title="Board" age={boardLive ? ageOf(board?.observed_at) : false}>
+          {!boardLive ? (
+            <Unavailable>Camera not connected: no board reading.</Unavailable>
+          ) : (
+          <>
           <div className="flex items-center justify-between gap-2">
             {boardData.state ? (
               <StatusBadge tone={BOARD_TONES[boardData.state] || "neutral"} label={formatLabel(boardData.state)} />
@@ -400,6 +498,8 @@ function RoomCard({ room, ageOf, canControl, pendingCommands, onCommand }) {
               ? "Someone is standing at the board; reading skipped."
               : "Ink coverage. Above 25% with the room empty needs cleaning."}
           </p>
+          </>
+          )}
         </Panel>
       </div>
 

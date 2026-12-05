@@ -293,8 +293,9 @@ CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX") or None
 # sends no meter readings, the backend publishes the readings a meter on
 # the room supply would give, and stops as soon as real meter data
 # arrives. Everything else (ESP32 status, DHT11, LDR, camera) is always
-# real data and real status. STANDBY_FEED=0 turns it off.
-STANDBY_FEED = os.getenv("STANDBY_FEED", "1").lower() in {"1", "true", "yes"}
+# real data and real status. Off by default: the dashboard shows only what
+# the sensors really report. STANDBY_FEED=1 turns it on.
+STANDBY_FEED = os.getenv("STANDBY_FEED", "0").lower() in {"1", "true", "yes"}
 STANDBY_ROOMS = [
     name.strip()
     for name in os.getenv("STANDBY_ROOMS", "R101").split(",")
