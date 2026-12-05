@@ -288,25 +288,40 @@ CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX") or None
 # STANDBY FEED (demo continuity)
 # ---------------------------------------------------------
 
-# When the real ESP32 or Raspberry Pi camera of a room goes silent, the
-# backend publishes realistic readings in its place under the same node
-# ids, so the dashboard and the ticket workflow keep running. It steps
-# back as soon as the real device is heard again. STANDBY_FEED=0 turns
-# it off.
+# Stands in for hardware that is fitted but silent. By default it covers
+# only the energy meter (PZEM-004T): while the room's ESP32 is online but
+# sends no meter readings, the backend publishes the readings a meter on
+# the room supply would give, and stops as soon as real meter data
+# arrives. Everything else (ESP32 status, DHT11, LDR, camera) is always
+# real data and real status. STANDBY_FEED=0 turns it off.
 STANDBY_FEED = os.getenv("STANDBY_FEED", "1").lower() in {"1", "true", "yes"}
 STANDBY_ROOMS = [
     name.strip()
     for name in os.getenv("STANDBY_ROOMS", "R101").split(",")
     if name.strip()
 ]
+# Streams it may stand in for: electrical (the meter), environment
+# (DHT11 + LDR), camera. Default: the meter only.
+STANDBY_STREAMS = {
+    name.strip().lower()
+    for name in os.getenv("STANDBY_STREAMS", "electrical").split(",")
+    if name.strip()
+}
+# Meter readings only while the ESP32 itself is online (a meter cannot
+# report through a node that is off).
+STANDBY_REQUIRE_NODE_ONLINE = os.getenv("STANDBY_REQUIRE_NODE_ONLINE", "1").lower() in {"1", "true", "yes"}
+# "none": nothing is plugged into the metered circuits, so the meter
+# shows the live supply voltage with 0 A / 0 W and a still energy count.
+# "follow": the circuits power what the camera sees running.
+STANDBY_LOAD = os.getenv("STANDBY_LOAD", "none").lower()
 # Silence that counts as "device missing" (sensor node every 10 s,
 # camera every 30 s).
 STANDBY_SENSOR_TAKEOVER_SECONDS = int(os.getenv("STANDBY_SENSOR_TAKEOVER_SECONDS", "45"))
 STANDBY_CAMERA_TAKEOVER_SECONDS = int(os.getenv("STANDBY_CAMERA_TAKEOVER_SECONDS", "90"))
-# A unit fault (seized fan, dead tube, supply surge) every this many
-# minutes while the room is in use. 0 disables automatic faults.
-STANDBY_FAULT_MIN_MINUTES = float(os.getenv("STANDBY_FAULT_MIN_MINUTES", "20"))
-STANDBY_FAULT_MAX_MINUTES = float(os.getenv("STANDBY_FAULT_MAX_MINUTES", "40"))
+# Automatic simulated faults every MIN..MAX minutes. Off by default (0):
+# faults happen only on cue through /demo/faults.
+STANDBY_FAULT_MIN_MINUTES = float(os.getenv("STANDBY_FAULT_MIN_MINUTES", "0"))
+STANDBY_FAULT_MAX_MINUTES = float(os.getenv("STANDBY_FAULT_MAX_MINUTES", "0"))
 # Chance that an automatic fault's first repair does not hold, so
 # verification fails and the ticket is reopened.
 STANDBY_RELAPSE_PROBABILITY = float(os.getenv("STANDBY_RELAPSE_PROBABILITY", "0.15"))

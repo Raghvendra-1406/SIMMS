@@ -1,5 +1,17 @@
 """
-Standby feed: keeps a room's data flowing when its hardware is missing.
+Standby feed: stands in for room hardware that is fitted but silent.
+
+Default (STANDBY_STREAMS=electrical, STANDBY_LOAD=none): only the energy
+meter is stood in for. While the room's ESP32 is online but sends no
+meter readings (PZEM-004T not answering), the backend publishes the
+readings a meter on the room supply with nothing plugged in would give:
+the live supply voltage, drifting slowly around 230 V, with 0 A, 0 W and
+an energy count that does not move. ESP32 status, DHT11, LDR and camera
+are always the real devices' data and status; when the ESP32 goes
+offline the meter readings stop too.
+
+The rest of this description covers the optional modes (more streams,
+STANDBY_LOAD=follow, automatic faults), used for rehearsals.
 
 The ESP32 sensor node and the Raspberry Pi camera publish to the MQTT
 broker. For every room in STANDBY_ROOMS this service listens to the same
@@ -49,10 +61,13 @@ from config.settings import (
     STANDBY_CAMERA_TAKEOVER_SECONDS,
     STANDBY_FAULT_MAX_MINUTES,
     STANDBY_FAULT_MIN_MINUTES,
+    STANDBY_LOAD,
     STANDBY_RELAPSE_PROBABILITY,
+    STANDBY_REQUIRE_NODE_ONLINE,
     STANDBY_ROOMS,
     STANDBY_SCHEDULE,
     STANDBY_SENSOR_TAKEOVER_SECONDS,
+    STANDBY_STREAMS,
     STANDBY_UTC_OFFSET_MINUTES,
 )
 from mqtt.connection import configure_client
@@ -494,8 +509,12 @@ class Fault:
 
 
 class StandbyFeed:
-    def __init__(self, room_name, client=None, clock=time.monotonic, publish=True):
+    def __init__(self, room_name, client=None, clock=time.monotonic, publish=True,
+                 streams=None, require_node=None, load=None):
         self.room = room_name
+        self.streams = set(STANDBY_STREAMS if streams is None else streams)
+        self.require_node = STANDBY_REQUIRE_NODE_ONLINE if require_node is None else require_node
+        self.load = STANDBY_LOAD if load is None else load
         self.node_id = f"esp32-{room_name}"
         self.camera_id = f"camera-{room_name}"
         self.model = RoomModel(seed=f"standby-{room_name}")
@@ -642,6 +661,12 @@ class StandbyFeed:
 
         self.real_camera = (fans, lights, people)
 
+    def node_alive(self, now=None):
+        """The real ESP32 is online: its own status or its DHT/LDR data is recent."""
+        now = self.clock() if now is None else now
+        heard = [t for t in (self.real_status["sensor"], self.last_real["environment"], self.last_real["electrical"]) if t is not None]
+        return bool(heard) and now - max(heard) <= STANDBY_SENSOR_TAKEOVER_SECONDS
+
     def real_alive(self, stream, now=None):
         now = self.clock() if now is None else now
         last = self.last_real[stream]
@@ -667,13 +692,23 @@ class StandbyFeed:
 
         with self.lock:
             previous = dict(self.covering)
+            node_online = self.node_alive(now)
+
             for stream in self.covering:
-                self.covering[stream] = not self.real_alive(stream, now)
+                allowed = stream in self.streams
+                if stream == "electrical" and self.require_node and not node_online:
+                    allowed = False  # no meter readings through a node that is off
+                self.covering[stream] = allowed and not self.real_alive(stream, now)
 
             for stream, covered in self.covering.items():
                 if covered != previous[stream]:
-                    log(f"room {self.room}: {stream} "
-                        f"{'silent, standby data on' if covered else 'real device back, standby off'}")
+                    if covered:
+                        reason = "silent, standby data on"
+                    elif self.real_alive(stream, now):
+                        reason = "real device data, standby off"
+                    else:
+                        reason = "standby off (sensor node offline)"
+                    log(f"room {self.room}: {stream} {reason}")
 
             if not any(self.covering.values()):
                 return
@@ -717,6 +752,9 @@ class StandbyFeed:
                 self.last_sent["status"] = now
 
     def _apply_real_data(self):
+        if self.load == "none":
+            return
+
         if not self.covering["camera"] and self.real_camera and self.covering["electrical"]:
             fans, lights, people = self.real_camera
             self.model.follow_camera(fans, lights, people)
@@ -730,6 +768,23 @@ class StandbyFeed:
     # ---- publishing -------------------------------------------------
 
     def _send_electrical(self, now):
+        if self.load == "none":
+            # Nothing plugged in: the supply voltage is live, the meter reads
+            # no current or power and its energy count stays where it is.
+            voltage = self.model.supply_voltage(now)
+            idle = {"current": 0.0, "power": 0.0, "power_factor": 0.0}
+            circuits = {
+                name: {**idle, "energy": round(self.model.energy[name], 3)}
+                for name in ("MAIN", "LIGHTS", "FANS")
+            }
+            self._publish(sensor_topic(self.room), {
+                "node_id": self.node_id,
+                "device_name": "ESP32 Node",
+                "voltage": voltage,
+                "circuits": circuits,
+            })
+            return
+
         voltage, circuits = self.model.circuits(now, SENSOR_INTERVAL_S)
         self._publish(sensor_topic(self.room), {
             "node_id": self.node_id,
@@ -795,7 +850,9 @@ class StandbyFeed:
         return {"device_id": device_id} if device_id else {"device_name": name}
 
     def _send_status(self, now):
-        sensor_covered = self.covering["electrical"] or self.covering["environment"]
+        # A status message is only sent for a node that is simulated as a
+        # whole; a real node always reports its own status.
+        sensor_covered = self.covering["environment"]
         sensor_real = self.real_status["sensor"] is not None and now - self.real_status["sensor"] <= STANDBY_SENSOR_TAKEOVER_SECONDS
 
         if sensor_covered and not sensor_real:
@@ -855,7 +912,7 @@ class StandbyFeed:
             kinds.append("tube")
         if self.covering["electrical"] and not active & {"surge", "overload"}:
             kinds.append("surge")
-            if model.fans_on or not automatic:
+            if self.load != "none" and (model.fans_on or not automatic):
                 kinds.append("overload")
         if not automatic and camera_and_circuits:
             if "energy" not in active:

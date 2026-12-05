@@ -18,11 +18,35 @@ class Clock:
         return self.now
 
 
-def make_feed(room="R1"):
+FULL = {"streams": {"electrical", "environment", "camera"}, "require_node": False, "load": "follow"}
+
+
+def make_feed(room="R1", **mode):
+    """Full rehearsal mode by default; pass mode={} for the deployed default."""
+    clock = Clock()
+    feed = StandbyFeed(room, clock=clock, publish=False, **(FULL if not mode else mode))
+    clock.now += standby_feed.STARTUP_GRACE_S + 1
+    return feed, clock
+
+
+def make_default_feed(room="R1"):
     clock = Clock()
     feed = StandbyFeed(room, clock=clock, publish=False)
     clock.now += standby_feed.STARTUP_GRACE_S + 1
     return feed, clock
+
+
+def published(feed):
+    """Messages the feed sent, as (topic, payload) in order."""
+    sent = []
+    original = feed._publish
+
+    def capture(topic, payload, retain=False):
+        sent.append((topic, payload))
+        return original(topic, payload, retain)
+
+    feed._publish = capture
+    return sent
 
 
 def local(day, hhmm):
@@ -259,3 +283,82 @@ def test_demo_api_requires_admin_or_supervisor(client, users, auth, monkeypatch)
 
     missing = client.post("/demo/faults", json={"room": "NOPE", "fault": "fan"}, headers=auth(users["admin"]))
     assert missing.status_code == 404
+
+
+# ---------------------------------------------------------------------
+# Deployed default: meter only, real node required, nothing plugged in
+# ---------------------------------------------------------------------
+
+ESP_ENV = json.dumps({"node_id": "esp32-R1", "temperature": 26.1, "humidity": 63.0, "light_level": 100})
+
+
+def test_default_stands_in_only_for_the_meter_while_the_esp32_is_online(monkeypatch):
+    monkeypatch.setattr(standby_feed, "STANDBY_STREAMS", {"electrical"})
+    feed, clock = make_default_feed()
+    sent = published(feed)
+
+    # ESP32 silent: nothing at all is published (its real status shows offline).
+    feed.tick(local(7, "10:30"))
+    assert feed.covering == {"electrical": False, "environment": False, "camera": False}
+    assert sent == []
+
+    # ESP32 online with DHT/LDR data but no meter readings: meter only.
+    feed.handle(sensor_topic("R1"), ESP_ENV)
+    clock.now += 10
+    feed.tick(local(7, "10:30"))
+    assert feed.covering == {"electrical": True, "environment": False, "camera": False}
+    topics = {topic for topic, _ in sent}
+    assert topics == {sensor_topic("R1")}            # no status, no camera, no environment
+
+    # ESP32 goes quiet again: the meter readings stop with it.
+    sent.clear()
+    clock.now += standby_feed.STANDBY_SENSOR_TAKEOVER_SECONDS + 5
+    feed.tick(local(7, "10:32"))
+    assert feed.covering["electrical"] is False
+    assert sent == []
+
+
+def test_meter_with_nothing_plugged_in_reads_live_voltage_and_no_load():
+    feed, clock = make_default_feed()
+    feed.streams = {"electrical"}
+    sent = published(feed)
+
+    readings = []
+    for minute in range(30):
+        feed.handle(sensor_topic("R1"), ESP_ENV)
+        clock.now += 10
+        feed.tick(local(7, "10:30"))
+        readings += [p for _, p in sent if "voltage" in p]
+        sent.clear()
+
+    voltages = [r["voltage"] for r in readings]
+    assert len(voltages) >= 25
+    assert all(222.0 <= v <= 240.0 for v in voltages)
+    assert len(set(voltages)) > 5                     # a live supply drifts
+    for r in readings:
+        for circuit in r["circuits"].values():
+            assert (circuit["current"], circuit["power"], circuit["power_factor"]) == (0.0, 0.0, 0.0)
+            assert circuit["energy"] == readings[0]["circuits"]["MAIN"]["energy"]
+
+
+def test_real_meter_data_always_wins():
+    feed, clock = make_default_feed()
+    feed.streams = {"electrical"}
+    feed.handle(sensor_topic("R1"), json.dumps({"node_id": "esp32-R1", "voltage": 231.0, "circuits": {"LIGHTS": {"current": 0.0}}}))
+    feed.handle(sensor_topic("R1"), ESP_ENV)
+    feed.tick(local(7, "10:30"))
+    assert feed.covering["electrical"] is False
+
+
+def test_only_a_supply_surge_can_be_shown_without_a_load():
+    feed, clock = make_default_feed()
+    feed.streams = {"electrical"}
+    feed.handle(sensor_topic("R1"), ESP_ENV)
+    feed.tick(local(7, "10:30"))
+
+    assert feed.available_kinds() == ["surge"]
+    for kind in ("fan", "tube", "overload", "energy", "board"):
+        with pytest.raises(ValueError):
+            feed.inject(kind)
+    feed.inject("surge")
+    assert feed.model.supply_voltage(clock.now) > 250

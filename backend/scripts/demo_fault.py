@@ -4,13 +4,18 @@ e.g. during a presentation, or show / clear what it is simulating.
 
 The fault goes into the room's readings like a real one: it is confirmed
 after 4 of 5 observations and becomes a ticket within about a minute.
-Works for the parts of the room the standby feed is covering (a live
-ESP32 or camera always wins over simulated data).
+
+With the deployed default (the feed stands in only for the energy meter,
+nothing plugged in) only a supply surge can be shown:
 
     cd backend
+    python -m scripts.demo_fault surge                 # supply surge, ~2 min
+
+The other kinds need the rehearsal modes (STANDBY_STREAMS including
+camera, STANDBY_LOAD=follow):
+
     python -m scripts.demo_fault fan --unit 3          # Fan 3 seizes
     python -m scripts.demo_fault tube --unit 4         # Tube 4 fails
-    python -m scripts.demo_fault surge                 # supply surge, ~2 min
     python -m scripts.demo_fault overload              # fans circuit overcurrent
     python -m scripts.demo_fault energy                # room empties, lights left on
     python -m scripts.demo_fault board                 # dirty board in an empty room
